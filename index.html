@@ -1,0 +1,268 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>隨機發令計時器</title>
+    <style>
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background-color: #f4f7f6;
+            color: #333;
+            max-width: 500px;
+            margin: 0 auto;
+            padding: 20px;
+        }
+        .container {
+            background: white;
+            padding: 20px;
+            border-radius: 12px;
+            box-shadow: 0 4px 10px rgba(0,0,0,0.1);
+        }
+        h2 {
+            text-align: center;
+            color: #2c3e50;
+        }
+        .input-group {
+            margin-bottom: 15px;
+        }
+        label {
+            display: block;
+            font-weight: bold;
+            margin-bottom: 5px;
+        }
+        input {
+            width: 100%;
+            padding: 10px;
+            border: 1px solid #ccc;
+            border-radius: 6px;
+            font-size: 16px;
+            box-sizing: border-box;
+        }
+        .row {
+            display: flex;
+            gap: 10px;
+        }
+        .row .input-group {
+            flex: 1;
+        }
+        button {
+            width: 100%;
+            padding: 15px;
+            border: none;
+            border-radius: 6px;
+            font-size: 18px;
+            font-weight: bold;
+            cursor: pointer;
+            margin-top: 10px;
+            transition: background 0.3s;
+        }
+        #startBtn {
+            background-color: #27ae60;
+            color: white;
+        }
+        #startBtn:hover { background-color: #219150; }
+        
+        #stopBtn {
+            background-color: #e74c3c;
+            color: white;
+            display: none;
+        }
+        #stopBtn:hover { background-color: #c0392b; }
+
+        #status {
+            text-align: center;
+            margin-top: 20px;
+            font-size: 18px;
+            font-weight: bold;
+            color: #2980b9;
+            min-height: 24px;
+        }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <h2>⏱️ 隨機發令計時器</h2>
+    
+    <div class="input-group">
+        <label for="count">執行次數：</label>
+        <input type="number" id="count" value="5" min="1">
+    </div>
+
+    <div class="input-group">
+        <label for="interval">間隔秒數 (循環之間的休息)：</label>
+        <input type="number" id="interval" value="3" min="0" step="0.5">
+    </div>
+
+    <label>隨機等待秒數範圍：</label>
+    <div class="row">
+        <div class="input-group">
+            <input type="number" id="minRand" value="1" min="0" step="0.1" placeholder="最小秒數">
+        </div>
+        <div class="input-group">
+            <input type="number" id="maxRand" value="4" min="0" step="0.1" placeholder="最大秒數">
+        </div>
+    </div>
+
+    <button id="startBtn" onclick="startTimer()">開始</button>
+    <button id="stopBtn" onclick="stopTimer()">停止</button>
+
+    <div id="status">準備就緒</div>
+</div>
+
+<script>
+    let isRunning = false;
+    let audioCtx;
+
+    function initAudio() {
+        if (!audioCtx) {
+            audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        }
+        if (audioCtx.state === 'suspended') {
+            audioCtx.resume();
+        }
+        
+        if ('speechSynthesis' in window) {
+            window.speechSynthesis.getVoices();
+        }
+    }
+
+    function playBeep() {
+        if (!audioCtx) return;
+        try {
+            const oscillator = audioCtx.createOscillator();
+            const gainNode = audioCtx.createGain();
+            
+            // 【修改點】換成方波 (square)，聽起來就是蜂鳴器的聲音
+            oscillator.type = 'square';
+            // 【修改點】頻率提高到 2000Hz
+            oscillator.frequency.setValueAtTime(2000, audioCtx.currentTime);
+            
+            // 【修改點】方波比較刺耳，初始音量設為 0.2
+            gainNode.gain.setValueAtTime(0.2, audioCtx.currentTime);
+            // 讓音量一直保持到 0.55 秒，製造持續發聲的效果
+            gainNode.gain.setValueAtTime(0.2, audioCtx.currentTime + 0.55);
+            // 最後 0.05 秒才快速收音，避免聲音突然切斷產生雜音
+            gainNode.gain.linearRampToValueAtTime(0.001, audioCtx.currentTime + 0.6);
+            
+            oscillator.connect(gainNode);
+            gainNode.connect(audioCtx.destination);
+            
+            oscillator.start();
+            oscillator.stop(audioCtx.currentTime + 0.6);
+        } catch (e) {
+            console.log("音效播放失敗", e);
+        }
+    }
+
+    function speakStandBy() {
+        return new Promise(resolve => {
+            if (!('speechSynthesis' in window)) {
+                resolve(); 
+                return;
+            }
+
+            window.speechSynthesis.cancel();
+
+            const utterance = new SpeechSynthesisUtterance("Stand by");
+            utterance.lang = 'en-US';
+            utterance.rate = 1.0;
+            utterance.volume = 1.0;
+
+            const fallbackTimeout = setTimeout(() => {
+                console.log("語音逾時，強制繼續");
+                resolve();
+            }, 2000);
+
+            utterance.onend = () => {
+                clearTimeout(fallbackTimeout);
+                resolve();
+            };
+            utterance.onerror = () => {
+                clearTimeout(fallbackTimeout);
+                resolve();
+            }; 
+            
+            window.speechSynthesis.speak(utterance);
+        });
+    }
+
+    const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+
+    function updateStatus(text) {
+        document.getElementById('status').innerText = text;
+    }
+
+    async function startTimer() {
+        if (isRunning) return;
+        
+        initAudio();
+        
+        const count = parseInt(document.getElementById('count').value);
+        const interval = parseFloat(document.getElementById('interval').value);
+        const minRand = parseFloat(document.getElementById('minRand').value);
+        const maxRand = parseFloat(document.getElementById('maxRand').value);
+
+        if (minRand > maxRand) {
+            alert("最小隨機秒數不能大於最大隨機秒數！");
+            return;
+        }
+
+        isRunning = true;
+        document.getElementById('startBtn').style.display = 'none';
+        document.getElementById('stopBtn').style.display = 'block';
+
+        for (let i = 0; i < count; i++) {
+            if (!isRunning) break;
+
+            updateStatus(`循環 ${i + 1} / ${count} : 準備...`);
+            
+            await speakStandBy();
+            if (!isRunning) break;
+
+            const randomSecs = minRand + Math.random() * (maxRand - minRand);
+            updateStatus(`循環 ${i + 1} / ${count} : 等待中...`);
+            
+            let waited = 0;
+            while(waited < randomSecs * 1000) {
+                if(!isRunning) break;
+                await sleep(100);
+                waited += 100;
+            }
+            if (!isRunning) break;
+
+            playBeep();
+
+            if (i < count - 1) {
+                updateStatus(`循環 ${i + 1} / ${count} : 休息 ${interval} 秒...`);
+                let intervalWaited = 0;
+                while(intervalWaited < interval * 1000) {
+                    if(!isRunning) break;
+                    await sleep(100);
+                    intervalWaited += 100;
+                }
+            }
+        }
+
+        if (isRunning) {
+            updateStatus('✅ 全部循環完成！');
+        } else {
+            updateStatus('⏹️ 已手動停止');
+            if ('speechSynthesis' in window) {
+                window.speechSynthesis.cancel();
+            }
+        }
+
+        isRunning = false;
+        document.getElementById('startBtn').style.display = 'block';
+        document.getElementById('stopBtn').style.display = 'none';
+    }
+
+    function stopTimer() {
+        isRunning = false;
+    }
+</script>
+
+</body>
+</html>
